@@ -46,6 +46,8 @@ layout(binding = 0) uniform sampler2D texSampler;
 layout(binding = 1) uniform UniformBuffer {
   vec4 baseColor;
   uint hasTexture;
+  float metallic;   // 3.3
+  float roughness;  // 3.3
 } ubo;
 
 layout(set = 1, binding = 1) uniform FrameUniformBuffer {
@@ -59,30 +61,82 @@ layout(set = 1, binding = 1) uniform FrameUniformBuffer {
 const float PI = 3.14159265358979323846264338327950288;
 const float INV_PI = 0.31831015504887652430775499030746;
 
+// Trowbridge-Reitz GGX normal distribution
+float DistributionGGX(vec3 N, vec3 H, float roughness) {
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float NdotH = max(dot(N, H), 0.0);
+    float NdotH2 = NdotH * NdotH;
+
+    float nom   = a2;
+    float denom = (NdotH2 * (a2 - 1.0) + 1.0);
+    denom = PI * denom * denom;
+
+    return nom / max(denom, 0.0001); // nicht durch 0 teilen
+}
+
+// Smith’s method with Schlick-GGX
+float GeometrySchlickGGX(float NdotV, float roughness) {
+    float r = (roughness + 1.0);
+    float k = (r * r) / 8.0; // fuer direct lighting
+
+    float nom   = NdotV;
+    float denom = NdotV * (1.0 - k) + k;
+
+    return nom / max(denom, 0.0001);
+}
+
+float GeometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
+    float NdotV = max(dot(N, V), 0.0);
+    float NdotL = max(dot(N, L), 0.0);
+    float ggx2 = GeometrySchlickGGX(NdotV, roughness);
+    float ggx1 = GeometrySchlickGGX(NdotL, roughness);
+
+    return ggx1 * ggx2;
+}
+
+// Fresnel (Schlick's approximation)
+vec3 fresnelSchlick(float cosTheta, vec3 F0) {
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
 void main() {
   // outColor = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
   //outColor = vec4(normalize(fragNormal), 1.0);  // 3.1
   //outColor = vec4(normalize(fragWorldPos), 1.0);  // 3.1
   vec4 albedo = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
 
-    // Vektoren vorbereiten
-    vec3 N = normalize(fragNormal);
-    vec3 L = normalize(-frame.sunDir); // Richtung zur Sonne
-    vec3 V = normalize(frame.camPos - fragWorldPos); // Richtung zur Kamera
-    vec3 H = normalize(L + V); // half vector für Blinn
+  float metallic = ubo.metallic;
+  float roughness = clamp(ubo.roughness, 0.05, 1.0); //damit nicht durch 0 teilbar
 
+  vec3 N = normalize(fragNormal);
+  vec3 L = normalize(-frame.sunDir); // Richtung zur Sonne
+  vec3 V = normalize(frame.camPos - fragWorldPos); // Richtung zur Kamera
+  vec3 H = normalize(L + V); // half vector für Blinn
 
-    vec3 ambient = frame.ambientIntensity * albedo.rgb;
+  // Cook-Torrance BRDF 
+  float NDF = DistributionGGX(N, H, roughness);
+  float G   = GeometrySmith(N, V, L, roughness);
+  vec3  F   = fresnelSchlick(max(dot(H, V), 0.0), mix(vec3(0.04), albedo.rgb, metallic));
 
+  vec3 numerator    = NDF * G * F;
+  float denominator = 4.0 * max(dot(N, V), 0.0) * max(dot(N, L), 0.0) + 0.0001;
+  vec3 specular     = numerator / denominator;
 
-    float diff = max(dot(N, L), 0.0);
-    vec3 diffuse = diff * frame.sunCol * albedo.rgb; // sunIntensity ignorieren
+  // Diffuse und Specular weighten
+  vec3 kS = F;
+  vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic); // metal hat kein diffuse
 
+  // Radiance
+  float NdotL = max(dot(N, L), 0.0);
   
-    float spec = pow(max(dot(N, H), 0.0), 100.0); // 100 -> specular component
-    vec3 specular = spec * frame.sunCol;
+  // sunIntensity, um Licht zu scalen
+  vec3 lightColor = frame.sunCol * frame.sunIntensity;
+  vec3 Lo = (kD * albedo.rgb * INV_PI + specular) * lightColor * NdotL;
 
-    vec3 result = ambient + diffuse + specular;
-    
-    outColor = vec4(result, albedo.a);
+  vec3 ambient = frame.ambientIntensity * albedo.rgb;
+
+  vec3 result = ambient + Lo;
+
+  outColor = vec4(result, albedo.a);
 }

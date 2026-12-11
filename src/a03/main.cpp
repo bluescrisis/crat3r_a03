@@ -79,6 +79,8 @@ struct VertexPushConstants {
 struct MaterialUniformBuffer {
     glm::vec4 baseColor;
     int32_t hasTexture;
+    float metallic;    // 3.3
+    float roughness;   // 3.3
 };
 
 struct FrameUniformBuffer {
@@ -815,6 +817,9 @@ class Assignment final {
             const MaterialUniformBuffer uniformBuffer{
                 .baseColor = glm::vec4(material.colDiffuse, material.opacity),
                 .hasTexture = material.texDiffuseIdx.has_value(),
+                .metallic = material.metallic,     // 3.3
+                .roughness = material.roughness,   // 3.3
+                
             };
 
             m_materialUniformBuffers.push_back(uploadBufferWithStaging(
