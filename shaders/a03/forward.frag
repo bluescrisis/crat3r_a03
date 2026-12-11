@@ -48,11 +48,41 @@ layout(binding = 1) uniform UniformBuffer {
   uint hasTexture;
 } ubo;
 
+layout(set = 1, binding = 1) uniform FrameUniformBuffer {
+    vec3 camPos;
+    vec3 sunDir;
+    vec3 sunCol;
+    float sunIntensity;
+    float ambientIntensity;
+} frame;
+
 const float PI = 3.14159265358979323846264338327950288;
 const float INV_PI = 0.31831015504887652430775499030746;
 
 void main() {
   // outColor = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
-  outColor = vec4(normalize(fragNormal), 1.0);  // 3.1
+  //outColor = vec4(normalize(fragNormal), 1.0);  // 3.1
   //outColor = vec4(normalize(fragWorldPos), 1.0);  // 3.1
+  vec4 albedo = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
+
+    // Vektoren vorbereiten
+    vec3 N = normalize(fragNormal);
+    vec3 L = normalize(-frame.sunDir); // Richtung zur Sonne
+    vec3 V = normalize(frame.camPos - fragWorldPos); // Richtung zur Kamera
+    vec3 H = normalize(L + V); // half vector für Blinn
+
+
+    vec3 ambient = frame.ambientIntensity * albedo.rgb;
+
+
+    float diff = max(dot(N, L), 0.0);
+    vec3 diffuse = diff * frame.sunCol * albedo.rgb; // sunIntensity ignorieren
+
+  
+    float spec = pow(max(dot(N, H), 0.0), 100.0); // 100 -> specular component
+    vec3 specular = spec * frame.sunCol;
+
+    vec3 result = ambient + diffuse + specular;
+    
+    outColor = vec4(result, albedo.a);
 }

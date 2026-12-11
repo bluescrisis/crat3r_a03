@@ -30,7 +30,8 @@ constexpr uint32_t WIDTH = 1920;
 constexpr uint32_t HEIGHT = 1080;
 constexpr bool VSYNC = true;
 
-const std::string SCENE = "assets/tokyo.glb";
+//const std::string SCENE = "assets/tokyo.glb";
+const std::string SCENE = "assets/spheres.glb";
 
 //--------------------------------------------------------------------------------------------------
 
@@ -82,6 +83,15 @@ struct MaterialUniformBuffer {
 
 struct FrameUniformBuffer {
     glm::mat4 viewProj;
+    uint8_t padding[192];  // musste auf 256 auffuellen, da sonst abgestuerzt ist
+    //Fehlermeldung war: vkUpdateDescriptorSets(): pDescriptorWrites[1].pBufferInfo[0].offset (64) 
+    // must be a multiple of device limit minUniformBufferOffsetAlignment (256) when descriptorType is VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER.
+    //3.2
+    alignas(16) glm::vec3 camPos;
+    alignas(16) glm::vec3 sunDir;
+    alignas(16) glm::vec3 sunCol;
+    float sunIntensity; //float um Padding zu fuellen damit std140 passt
+    float ambientIntensity;
 };
 
 
@@ -359,23 +369,34 @@ class Assignment final {
     void createFrameDescriptorSetLayout() {
         // TODO: Assignment 3.1
         // Create a descriptor set layout for one uniform buffer at binding zero in the vertex shader.
-        const VkDescriptorSetLayoutBinding binding{
-            .binding         = 0,
-            .descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-            .descriptorCount = 1,
-            .stageFlags      = VK_SHADER_STAGE_VERTEX_BIT,
+
+        
+        // TODO: Assignment 3.2
+        // Add a second binding for a uniform buffer for the fragment stage.
+        const std::array layoutBindings = {
+            VkDescriptorSetLayoutBinding{
+                .binding         = 0,
+                .descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                .descriptorCount = 1,
+                .stageFlags      = VK_SHADER_STAGE_VERTEX_BIT,
+            },
+            // 3.2: Zweiter Binding für Fragment
+            VkDescriptorSetLayoutBinding{
+                .binding         = 1,
+                .descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                .descriptorCount = 1,
+                .stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT,
+            },
         };
 
         const VkDescriptorSetLayoutCreateInfo layoutInfo{
             .sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-            .bindingCount = 1,
-            .pBindings    = &binding,
+            .bindingCount = static_cast<uint32_t>(layoutBindings.size()),
+            .pBindings    = layoutBindings.data(),
         };
 
         VK_CHECK(vkCreateDescriptorSetLayout(m_app.getDevice(), &layoutInfo, nullptr, &m_frameDescriptorSetLayout));
 
-        // TODO: Assignment 3.2
-        // Add a second binding for a uniform buffer for the fragment stage.
 
         // TODO: Assignment 3.4
         // Add a third binding for the shadow map in the fragment stage.
@@ -721,6 +742,15 @@ class Assignment final {
         m_textureImageViews.reserve(m_scene.textures.size());
 
         for (const auto& texture : m_scene.textures) {
+
+            //vkCreateImage(): pCreateInfo->format must not be VK_FORMAT_UNDEFINED.
+            //The Vulkan spec states: If the pNext chain does not include a VkExternalFormatANDROID structure, 
+            // or does and its externalFormat member is 0, the format must not be VK_FORMAT_UNDEFINED
+            VkFormat format = texture.format;
+            if (format == VK_FORMAT_UNDEFINED) {
+                format = VK_FORMAT_R8G8B8A8_UNORM;
+            }
+
             const uint8_t* imageData = texture.data.data();
             const VkDeviceSize imageSize = texture.data.size();
             const VkExtent3D extent = {texture.width, texture.height, 1};
@@ -729,7 +759,7 @@ class Assignment final {
                 imageData,
                 imageSize,
                 VK_IMAGE_TYPE_2D,
-                texture.format,
+                format,
                 extent,
                 VK_IMAGE_USAGE_SAMPLED_BIT,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
@@ -740,7 +770,7 @@ class Assignment final {
                 .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
                 .image = image.image,
                 .viewType = VK_IMAGE_VIEW_TYPE_2D,
-                .format = texture.format,
+                .format = format,
                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
             };
 
@@ -827,7 +857,7 @@ class Assignment final {
         const std::array poolSizes = {
             VkDescriptorPoolSize{
                 .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                .descriptorCount = numMaterials + framesInFlight,   // 3.1,
+                .descriptorCount = numMaterials + framesInFlight * 2,   // 3.1, 3.2 2* für vertex
             },
             VkDescriptorPoolSize{
                 .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -837,7 +867,7 @@ class Assignment final {
 
         const VkDescriptorPoolCreateInfo poolInfo{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-            .maxSets = numMaterials + framesInFlight,   // 3.1,
+            .maxSets = numMaterials + framesInFlight,   // 3.1
             .poolSizeCount = poolSizes.size(),
             .pPoolSizes = poolSizes.data(),
         };
@@ -925,23 +955,43 @@ class Assignment final {
         VK_CHECK(vkAllocateDescriptorSets(m_app.getDevice(), &allocInfo, m_frameDescriptorSets.data()));
 
         for (uint32_t i = 0; i < framesInFlight; i++) {
-            const VkDescriptorBufferInfo bufferInfo{
+            const VkDescriptorBufferInfo vertexBufferInfo{
                 .buffer = m_frameUniformBuffers[i].buffer,
                 .offset = 0,
-                .range  = sizeof(FrameUniformBuffer),
+                .range  = sizeof(glm::mat4),
             };
 
-            const VkWriteDescriptorSet write{
-                .sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet          = m_frameDescriptorSets[i],
-                .dstBinding      = 0,
-                .dstArrayElement = 0,
-                .descriptorCount = 1,
-                .descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                .pBufferInfo     = &bufferInfo,
+            const VkDescriptorBufferInfo fragmentBufferInfo{
+                .buffer = m_frameUniformBuffers[i].buffer,
+                //.offset = offsetof(FrameUniformBuffer, camPos),
+                //.range  = sizeof(FrameUniformBuffer) - offsetof(FrameUniformBuffer, camPos),
+                .offset = 256,
+                .range  = sizeof(FrameUniformBuffer) - 256,
             };
 
-            vkUpdateDescriptorSets(m_app.getDevice(), 1, &write, 0, nullptr);
+            const std::array descriptorWrites = {
+                VkWriteDescriptorSet{
+                    .sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet          = m_frameDescriptorSets[i],
+                    .dstBinding      = 0,
+                    .dstArrayElement = 0,
+                    .descriptorCount = 1,
+                    .descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                    .pBufferInfo     = &vertexBufferInfo,
+                },
+                VkWriteDescriptorSet{
+                    .sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet          = m_frameDescriptorSets[i],
+                    .dstBinding      = 1,
+                    .dstArrayElement = 0,
+                    .descriptorCount = 1,
+                    .descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                    .pBufferInfo     = &fragmentBufferInfo,
+                },
+            };
+
+            vkUpdateDescriptorSets(m_app.getDevice(), static_cast<uint32_t>(descriptorWrites.size()),
+                                    descriptorWrites.data(), 0, nullptr);
         }
     }
 
@@ -1091,6 +1141,12 @@ class Assignment final {
         // Write the view-projection matrix to the uniform buffer of the current frame.
         const FrameUniformBuffer frameData{
             .viewProj = m_app.getProjMat() * m_app.getViewMat(),
+            //3.2
+            .camPos = m_app.getCameraPos(),
+            .sunDir = m_sunDir,
+            .sunCol = m_sunCol,
+            .sunIntensity = m_sunIntensity,
+            .ambientIntensity = m_ambientIntensity,
         };
 
         std::memcpy(m_frameUniformBuffersMapped[currentFrame], &frameData, sizeof(FrameUniformBuffer));
