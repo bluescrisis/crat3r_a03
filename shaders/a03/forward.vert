@@ -13,14 +13,25 @@
 
 layout(location = 0) in vec3 inPos;
 layout(location = 1) in vec2 inUv;
+layout(location = 2) in vec3 inNormal;        // 3.1
 
 layout(location = 0) out vec2 fragUv;
+layout(location = 1) out vec3 fragNormal;      // 3.1
+layout(location = 2) out vec3 fragWorldPos;    // 3.1
 
 layout(push_constant) uniform PushConstants {
-  mat4 mvp;
+  mat4 model;
+  mat4 normalMat; // 3.1
 } pc;
 
+layout(set = 1, binding = 0) uniform FrameUniformBuffer {
+  mat4 viewProj;
+} frame;
+
 void main() {
-  gl_Position = pc.mvp * vec4(inPos, 1.);
+  const vec4 worldPos = pc.model * vec4(inPos, 1.0);
+  fragWorldPos = worldPos.xyz;
+  fragNormal = mat3(pc.normalMat) * inNormal;
+  gl_Position = frame.viewProj * worldPos;
   fragUv = inUv;
 }
