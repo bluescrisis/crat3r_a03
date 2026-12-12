@@ -123,10 +123,23 @@ void main() {
   vec3 projCoords = fragLightSpacePos.xyz / fragLightSpacePos.w;
   projCoords.x = projCoords.x * 0.5 + 0.5;
   projCoords.y = projCoords.y * 0.5 + 0.5;
+
   float currentDepth  = projCoords.z;
-  float closestDepth  = texture(shadowSampler, projCoords.xy).r;
   float bias = 0.005;
-  float shadow = (currentDepth - bias > closestDepth) ? 0.0 : 1.0;
+  //float bias = max(0.01 * (1.0 - dot(N, L)), 0.001);
+  vec2 texelSize = 1.0 / vec2(textureSize(shadowSampler, 0));
+  float shadow = 0.0;
+
+  for (int x = -1; x <= 1; ++x) {
+    for (int y = -1; y <= 1; ++y) {
+        vec2 offset = vec2(x, y) * texelSize;
+        float closestDepth = texture(shadowSampler, projCoords.xy + offset).r;
+        shadow += (currentDepth - bias > closestDepth) ? 0.0 : 1.0;
+    }
+  }
+  shadow /= 9.0;
+
+
   vec3 radiance = frame.sunCol.xyz * frame.sunIntensity;
   vec3 Lo = (kD * albedo.rgb * INV_PI + specular) * radiance * NdotL * shadow;
   vec3 ambient = frame.ambientIntensity * albedo.rgb;
