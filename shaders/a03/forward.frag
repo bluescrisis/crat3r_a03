@@ -36,7 +36,7 @@
 // For point lights, first declare a light struct and add the array of point lights to the uniform buffer.
 
 layout(location = 0) in vec2 fragUv;
-layout(location = 1) in vec3 fragWorldNormal;
+layout(location = 1) in vec3 fragNormal;
 layout(location = 2) in vec3 fragWorldPos;
 
 layout(location = 0) out vec4 outColor;
@@ -44,8 +44,10 @@ layout(location = 0) out vec4 outColor;
 layout(binding = 0) uniform sampler2D texSampler;
 
 layout(binding = 1) uniform UniformBuffer {
-  vec4 baseColor;
-  uint hasTexture;
+  vec4  baseColor;
+  uint  hasTexture;
+  float metallic;
+  float roughness;
 } ubo;
 layout(set = 1, binding = 1) uniform FrameFragmentBuffer {
   vec4  cameraPos;
@@ -59,26 +61,68 @@ const float PI = 3.14159265358979323846264338327950288;
 const float INV_PI = 0.31831015504887652430775499030746;
 const float SPECULAR_EXPONENT = 100.0;
 
+float DistributionGGX(vec3 N, vec3 H, float roughness) {
+  float a  = roughness * roughness;
+  float a2 = a * a;
+  float NdotH  = max(dot(N, H), 0.0);
+  float NdotH2 = NdotH * NdotH;
+
+  float nom   = a2;
+  float denom = NdotH2 * (a2 - 1.0) + 1.0;
+  denom = PI * denom * denom;
+
+  return nom / max(denom, 1e-4);
+}
+
+float GeometrySchlickGGX(float NdotX, float roughness) {
+  float r = roughness + 1.0;
+  float k = (r * r) / 8.0;
+  float nom   = NdotX;
+  float denom = NdotX * (1.0 - k) + k;
+  return nom / max(denom, 1e-4);
+}
+
+float GeometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
+  float NdotV = max(dot(N, V), 0.0);
+  float NdotL = max(dot(N, L), 0.0);
+  return GeometrySchlickGGX(NdotV, roughness) * GeometrySchlickGGX(NdotL, roughness);
+}
+
+vec3 fresnelSchlick(float cosTheta, vec3 F0) {
+  return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
 void main() {
   vec4 albedo = (ubo.hasTexture != 0)
         ? texture(texSampler, fragUv)
         : ubo.baseColor;
 
-    // --- Blinn-Phong vectors ---
-  vec3 N = normalize(fragWorldNormal);                 // surface normal
-  vec3 L = normalize(-frame.sunDir.xyz);               // surface → sun
-  vec3 V = normalize(frame.cameraPos.xyz - fragWorldPos);  // surface → camera
-  vec3 H = normalize(L + V);                           // half vector
+  vec3 N = normalize(fragNormal);
+  vec3 L = normalize(-frame.sunDir.xyz);
+  vec3 V = normalize(frame.cameraPos.xyz - fragWorldPos);
+  vec3 H = normalize(L + V);
 
+  float metallic  = ubo.metallic;
+  float roughness = clamp(ubo.roughness, 0.05, 1.0);
+
+  vec3 F0 = mix(vec3(0.04), albedo.rgb, metallic);
+
+  float NDF = DistributionGGX(N, H, roughness);
+  float G = GeometrySmith(N, V, L, roughness);
+  vec3  F= fresnelSchlick(max(dot(H, V), 0.0), F0);
+  vec3 numerator= NDF * G * F;
+  float denominator = 4.0 * max(dot(N, V), 0.0) * max(dot(N, L), 0.0) + 1e-4;
+  vec3 specular = numerator / denominator;
+
+  vec3 kS = F;
+  vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);
   float NdotL = max(dot(N, L), 0.0);
-  float NdotH = max(dot(N, H), 0.0);
-  vec3 ambient = albedo.rgb * frame.ambientIntensity;
-  vec3 diffuse = albedo.rgb * frame.sunCol.rgb * NdotL;
-  float specGate = step(0.0001, NdotL);
-  vec3 specular = frame.sunCol.rgb * pow(NdotH, SPECULAR_EXPONENT) * specGate;
 
-  outColor = vec4(ambient + diffuse + specular, albedo.a);
-  //outColor = vec4(normalize(fragWorldNormal), 1.0);
-  //outColor = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
-  //outColor = vec4(fragWorldPos, 1.0);
+  vec3 lightColor = frame.sunCol.xyz * frame.sunIntensity;
+  vec3 radiance = lightColor;
+
+  vec3 Lo = (kD * albedo.rgb * INV_PI + specular) * radiance * NdotL;
+  vec3 ambient = frame.ambientIntensity * albedo.rgb;
+  outColor = vec4(ambient + Lo, albedo.a);
+
 }

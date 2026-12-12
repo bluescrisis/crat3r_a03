@@ -30,7 +30,7 @@ constexpr uint32_t WIDTH = 1920;
 constexpr uint32_t HEIGHT = 1080;
 constexpr bool VSYNC = true;
 
-const std::string SCENE = "assets/tokyo.glb";
+const std::string SCENE = "assets/spheres.glb";
 
 //--------------------------------------------------------------------------------------------------
 
@@ -86,6 +86,8 @@ struct alignas(16) FrameUniformBuffer {
 struct MaterialUniformBuffer {
     glm::vec4 baseColor;
     int32_t hasTexture;
+    float metallic;
+    float roughness;
 };
 
 //--------------------------------------------------------------------------------------------------
@@ -734,34 +736,45 @@ class Assignment final {
         m_textureImageViews.reserve(m_scene.textures.size());
 
         for (const auto& texture : m_scene.textures) {
-            const uint8_t* imageData = texture.data.data();
-            const VkDeviceSize imageSize = texture.data.size();
-            const VkExtent3D extent = {texture.width, texture.height, 1};
+             VkFormat format = texture.format;
+        if (format == VK_FORMAT_UNDEFINED) {
+            format = VK_FORMAT_R8G8B8A8_UNORM;
+            fprintf(stderr,
+                    "[tex] undefined format -> R8G8B8A8_UNORM: "
+                    "size=%zu, expected=%zu (w=%u h=%u)\n",
+                    texture.data.size(),
+                    (size_t)texture.width * texture.height * 4,
+                    texture.width, texture.height);
+        }
 
-            Image image = uploadImageWithStaging(
-                imageData,
-                imageSize,
-                VK_IMAGE_TYPE_2D,
-                texture.format,
-                extent,
-                VK_IMAGE_USAGE_SAMPLED_BIT,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-            );
+        const uint8_t* imageData = texture.data.data();
+        const VkDeviceSize imageSize = texture.data.size();
+        const VkExtent3D extent = {texture.width, texture.height, 1};
 
-            // image view
-            const VkImageViewCreateInfo viewInfo{
-                .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                .image = image.image,
-                .viewType = VK_IMAGE_VIEW_TYPE_2D,
-                .format = texture.format,
-                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
-            };
+        Image image = uploadImageWithStaging(
+            imageData,
+            imageSize,
+            VK_IMAGE_TYPE_2D,
+            format,                          // ← substituted format
+            extent,
+            VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        );
 
-            VkImageView imageView;
-            VK_CHECK(vkCreateImageView(m_app.getDevice(), &viewInfo, nullptr, &imageView));
+        // image view — must also use the substituted format
+        const VkImageViewCreateInfo viewInfo{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .image = image.image,
+            .viewType = VK_IMAGE_VIEW_TYPE_2D,
+            .format = format,                // ← substituted format
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+        };
 
-            m_textureImages.push_back(image);
-            m_textureImageViews.push_back(imageView);
+        VkImageView imageView;
+        VK_CHECK(vkCreateImageView(m_app.getDevice(), &viewInfo, nullptr, &imageView));
+
+        m_textureImages.push_back(image);
+        m_textureImageViews.push_back(imageView);
         }
     }
 
@@ -798,12 +811,15 @@ class Assignment final {
             const MaterialUniformBuffer uniformBuffer{
                 .baseColor = glm::vec4(material.colDiffuse, material.opacity),
                 .hasTexture = material.texDiffuseIdx.has_value(),
+                .metallic   = material.metallic,     // ← add
+                .roughness  = material.roughness, 
             };
 
             m_materialUniformBuffers.push_back(uploadBufferWithStaging(
                 &uniformBuffer, sizeof(MaterialUniformBuffer), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
             ));
         }
+
     }
 
     void createFrameUniformBuffers() {
