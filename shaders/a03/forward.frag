@@ -42,6 +42,8 @@ layout(location = 2) in vec3 fragWorldPos;
 layout(location = 0) out vec4 outColor;
 
 layout(binding = 0) uniform sampler2D texSampler;
+layout(location = 3) in vec4 fragLightSpacePos;
+layout(set = 1, binding = 2) uniform sampler2D shadowSampler;
 
 layout(binding = 1) uniform UniformBuffer {
   vec4  baseColor;
@@ -118,10 +120,15 @@ void main() {
   vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);
   float NdotL = max(dot(N, L), 0.0);
 
-  vec3 lightColor = frame.sunCol.xyz * frame.sunIntensity;
-  vec3 radiance = lightColor;
-
-  vec3 Lo = (kD * albedo.rgb * INV_PI + specular) * radiance * NdotL;
+  vec3 projCoords = fragLightSpacePos.xyz / fragLightSpacePos.w;
+  projCoords.x = projCoords.x * 0.5 + 0.5;
+  projCoords.y = projCoords.y * 0.5 + 0.5;
+  float currentDepth  = projCoords.z;
+  float closestDepth  = texture(shadowSampler, projCoords.xy).r;
+  float bias = 0.005;
+  float shadow = (currentDepth - bias > closestDepth) ? 0.0 : 1.0;
+  vec3 radiance = frame.sunCol.xyz * frame.sunIntensity;
+  vec3 Lo = (kD * albedo.rgb * INV_PI + specular) * radiance * NdotL * shadow;
   vec3 ambient = frame.ambientIntensity * albedo.rgb;
   outColor = vec4(ambient + Lo, albedo.a);
 
