@@ -45,6 +45,13 @@ layout(binding = 0) uniform sampler2D texSampler;
 layout(location = 3) in vec4 fragLightSpacePos;
 layout(set = 1, binding = 2) uniform sampler2D shadowSampler;
 
+struct PointLight {
+    vec3  pos;
+    float radius;
+    vec3  col;
+    float intensity;
+};
+
 layout(binding = 1) uniform UniformBuffer {
   vec4  baseColor;
   uint  hasTexture;
@@ -57,6 +64,9 @@ layout(set = 1, binding = 1) uniform FrameFragmentBuffer {
   vec4  sunCol;
   float sunIntensity;
   float ambientIntensity;
+  int   numLights;
+  int   _pad0;
+  PointLight lights[8];
 } frame;
 
 const float PI = 3.14159265358979323846264338327950288;
@@ -92,6 +102,39 @@ float GeometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
 
 vec3 fresnelSchlick(float cosTheta, vec3 F0) {
   return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+vec3 evaluatePointLight(PointLight light, vec3 N, vec3 V, vec3 worldPos,
+                        vec3 albedo, float metallic, float roughness, vec3 F0) {
+    vec3  toLight = light.pos - worldPos;
+    float d       = length(toLight);
+    if (d > light.radius) return vec3(0.0);
+
+    vec3 L = toLight / d;
+    float NdotL = max(dot(N, L), 0.0);
+    if (NdotL <= 0.0) return vec3(0.0);
+
+    vec3 H = normalize(L + V);
+
+    float NDF = DistributionGGX(N, H, roughness);
+    float G   = GeometrySmith(N, V, L, roughness);
+    vec3  F   = fresnelSchlick(max(dot(H, V), 0.0), F0);
+
+    vec3  numerator   = NDF * G * F;
+    float denominator = 4.0 * max(dot(N, V), 0.0) * NdotL + 1e-4;
+    vec3  specular    = numerator / denominator;
+
+    vec3 kS = F;
+    vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);
+    float r2= light.radius * light.radius;
+    float d2 = d * d;
+    float ratio2 = d2 / r2;
+    float window = clamp(1.0 - ratio2 * ratio2, 0.0, 1.0);
+    window *= window;
+    float falloff = (2.0 / (d2 + 1.0)) * window;
+
+    vec3 radiance = light.col * light.intensity * falloff;
+
+    return (kD * albedo * INV_PI + specular) * radiance * NdotL;
 }
 
 void main() {
@@ -140,9 +183,15 @@ void main() {
   shadow /= 9.0;
 
 
-  vec3 radiance = frame.sunCol.xyz * frame.sunIntensity;
-  vec3 Lo = (kD * albedo.rgb * INV_PI + specular) * radiance * NdotL * shadow;
-  vec3 ambient = frame.ambientIntensity * albedo.rgb;
-  outColor = vec4(ambient + Lo, albedo.a);
+  vec3 sunRadiance = frame.sunCol.xyz * frame.sunIntensity;
+    vec3 Lo = (kD * albedo.rgb * INV_PI + specular) * sunRadiance * NdotL * shadow;
+    vec3 pointLo = vec3(0.0);
+    for (int i = 0; i < frame.numLights; ++i) {
+        pointLo += evaluatePointLight(
+            frame.lights[i], N, V, fragWorldPos,
+            albedo.rgb, metallic, roughness, F0);
+    }
+    vec3 ambient = frame.ambientIntensity * albedo.rgb;
+    outColor = vec4(ambient + Lo + pointLo, albedo.a);
 
 }

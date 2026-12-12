@@ -83,6 +83,9 @@ struct alignas(16) FrameUniformBuffer {
     glm::vec4 sunCol;
     float sunIntensity;     
     float ambientIntensity; 
+    int32_t   numLights;                      // 184
+    int32_t   _pad0;                          // 188
+    PointLight lights[MAX_LIGHTS]; 
 };
 struct MaterialUniformBuffer {
     glm::vec4 baseColor;
@@ -1413,16 +1416,19 @@ class Assignment final {
     void updateFrameUniformBuffer(uint32_t currentFrame) {
         // TODO: Assignment 3.1
         // Write the view-projection matrix to the uniform buffer of the current frame.
-        const FrameUniformBuffer ubo{
-            .viewProj= m_app.getProjMat() * m_app.getViewMat(),
-            .sunViewProj = m_sunViewProj,
-            .cameraPos= glm::vec4(m_app.getCameraPos(), 1.0f),
-            .sunDir= glm::vec4(m_sunDir, 0.0f),
-            .sunCol = glm::vec4(m_sunCol, 0.0f),
-            .sunIntensity= m_sunIntensity,
-            .ambientIntensity= m_ambientIntensity,
-        };
-        std::memcpy(m_frameUniformBuffersMapped[currentFrame], &ubo, sizeof(ubo));
+        FrameUniformBuffer ubo{};
+            ubo.viewProj = m_app.getProjMat() * m_app.getViewMat();
+            ubo.sunViewProj= m_sunViewProj;
+            ubo.cameraPos =glm::vec4(m_app.getCameraPos(), 1.0f);
+            ubo.sunDir = glm::vec4(m_sunDir, 0.0f);
+            ubo.sunCol= glm::vec4(m_sunCol, 0.0f);
+            ubo.sunIntensity = m_sunIntensity;
+            ubo.ambientIntensity = m_ambientIntensity;
+            ubo.numLights = static_cast<int32_t>(m_numLights);
+            for (uint32_t i = 0; i < m_numLights && i < MAX_LIGHTS; ++i) {
+                ubo.lights[i] = POINT_LIGHTS[i];
+            }
+           std::memcpy(m_frameUniformBuffersMapped[currentFrame], &ubo, sizeof(ubo));
         // TODO: Assignment 3.2
         // Write the camera position, the sun's direction, color, and intensity, as well as the ambient
         // intensity, to the uniform buffer. You can obtain them from 'm_app.getCameraPos()', 'm_sunDir',
