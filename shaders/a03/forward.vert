@@ -26,7 +26,10 @@ layout(push_constant) uniform PushConstants {
 
 layout(set = 1, binding = 0) uniform FrameUniformBuffer {
   mat4 viewProj;
+  mat4 sunViewProj;   //3.4
 } frame;
+
+layout(location = 3) out vec4 fragLightSpacePos;   // 3.4
 
 void main() {
   const vec4 worldPos = pc.model * vec4(inPos, 1.0);
@@ -34,4 +37,7 @@ void main() {
   fragNormal = mat3(pc.normalMat) * inNormal;
   gl_Position = frame.viewProj * worldPos;
   fragUv = inUv;
+
+  // 3.4 vec4, da -> xyz / w im fragment shader
+  fragLightSpacePos = frame.sunViewProj * worldPos;
 }

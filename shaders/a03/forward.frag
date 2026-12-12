@@ -38,6 +38,7 @@
 layout(location = 0) in vec2 fragUv;
 layout(location = 1) in vec3 fragNormal;   // 3.1
 layout(location = 2) in vec3 fragWorldPos; // 3.1
+layout(location = 3) in vec4 fragLightSpacePos; //3.4
 
 layout(location = 0) out vec4 outColor;
 
@@ -57,6 +58,8 @@ layout(set = 1, binding = 1) uniform FrameUniformBuffer {
     float sunIntensity;
     float ambientIntensity;
 } frame;
+
+layout(set = 1, binding = 2) uniform sampler2D shadowSampler;
 
 const float PI = 3.14159265358979323846264338327950288;
 const float INV_PI = 0.31831015504887652430775499030746;
@@ -132,11 +135,26 @@ void main() {
   
   // sunIntensity, um Licht zu scalen
   vec3 lightColor = frame.sunCol * frame.sunIntensity;
+
+  //3.4
+  vec3 projCoords = fragLightSpacePos.xyz / fragLightSpacePos.w;
+  vec2 shadowUv = projCoords.xy * 0.5 + 0.5;
+  float currentDepth = projCoords.z;
+
+  float shadowDepth = texture(shadowSampler, shadowUv).r;
+
+  float bias = max(0.05 * (1.0 - dot(N, L)), 0.005);
+  float shadow = (currentDepth - bias > shadowDepth) ? 1.0 : 0.0;
+
+  if (shadowUv.x < 0.0 || shadowUv.x > 1.0 || shadowUv.y < 0.0 || shadowUv.y > 1.0 || currentDepth > 1.0) {
+      shadow = 0.0;
+  }
+
   vec3 Lo = (kD * albedo.rgb * INV_PI + specular) * lightColor * NdotL;
 
   vec3 ambient = frame.ambientIntensity * albedo.rgb;
 
-  vec3 result = ambient + Lo;
+  vec3 result = ambient + (1.0 - shadow) * Lo;
 
   outColor = vec4(result, albedo.a);
 }
