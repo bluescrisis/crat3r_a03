@@ -95,6 +95,11 @@ struct FrameUniformBuffer {
     alignas(16) glm::vec3 sunCol;
     float sunIntensity; //float um Padding zu fuellen damit std140 passt
     float ambientIntensity;
+
+    // 3.6: Point Lights
+    alignas(16) PointLight pointLights[MAX_LIGHTS];   // 8 × 32 = 256 Bytes
+    alignas(16) uint32_t numLights;     //uint32_t = 4 Bytes
+    uint8_t padding2[12];   // fragment block muss ja vielfaches voon 16 sein
 };
 
 struct ShadowPushConstants {
@@ -1490,7 +1495,7 @@ class Assignment final {
     void updateFrameUniformBuffer(uint32_t currentFrame) {
         // TODO: Assignment 3.1
         // Write the view-projection matrix to the uniform buffer of the current frame.
-        const FrameUniformBuffer frameData{
+        FrameUniformBuffer frameData{
             .viewProj = m_app.getProjMat() * m_app.getViewMat(),
             //3.4
             .sunViewProj = m_sunViewProj,
@@ -1500,7 +1505,13 @@ class Assignment final {
             .sunCol = m_sunCol,
             .sunIntensity = m_sunIntensity,
             .ambientIntensity = m_ambientIntensity,
+            .numLights   = m_numLights,
         };
+
+        // Point Lights kopieren, kein memcpy da constexpr array ist
+        for (uint32_t i = 0; i < MAX_LIGHTS; i++) {
+            frameData.pointLights[i] = POINT_LIGHTS[i];
+        }
 
         std::memcpy(m_frameUniformBuffersMapped[currentFrame], &frameData, sizeof(FrameUniformBuffer));
 
