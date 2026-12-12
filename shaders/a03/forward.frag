@@ -47,13 +47,38 @@ layout(binding = 1) uniform UniformBuffer {
   vec4 baseColor;
   uint hasTexture;
 } ubo;
+layout(set = 1, binding = 1) uniform FrameFragmentBuffer {
+  vec4  cameraPos;
+  vec4  sunDir;
+  vec4  sunCol;
+  float sunIntensity;
+  float ambientIntensity;
+} frame;
 
 const float PI = 3.14159265358979323846264338327950288;
 const float INV_PI = 0.31831015504887652430775499030746;
+const float SPECULAR_EXPONENT = 100.0;
 
 void main() {
-  vec3 n = normalize(fragWorldNormal);
+  vec4 albedo = (ubo.hasTexture != 0)
+        ? texture(texSampler, fragUv)
+        : ubo.baseColor;
+
+    // --- Blinn-Phong vectors ---
+  vec3 N = normalize(fragWorldNormal);                 // surface normal
+  vec3 L = normalize(-frame.sunDir.xyz);               // surface → sun
+  vec3 V = normalize(frame.cameraPos.xyz - fragWorldPos);  // surface → camera
+  vec3 H = normalize(L + V);                           // half vector
+
+  float NdotL = max(dot(N, L), 0.0);
+  float NdotH = max(dot(N, H), 0.0);
+  vec3 ambient = albedo.rgb * frame.ambientIntensity;
+  vec3 diffuse = albedo.rgb * frame.sunCol.rgb * NdotL;
+  float specGate = step(0.0001, NdotL);
+  vec3 specular = frame.sunCol.rgb * pow(NdotH, SPECULAR_EXPONENT) * specGate;
+
+  outColor = vec4(ambient + diffuse + specular, albedo.a);
   //outColor = vec4(normalize(fragWorldNormal), 1.0);
-  outColor = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
+  //outColor = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
   //outColor = vec4(fragWorldPos, 1.0);
 }
