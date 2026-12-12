@@ -103,58 +103,76 @@ vec3 fresnelSchlick(float cosTheta, vec3 F0) {
     return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
 
+float calculateShadow(vec3 N, vec3 L, vec3 projCoords) {
+    // ausserhalb von shadow map
+    if (projCoords.z > 1.0 ||
+        projCoords.x < 0.0 || projCoords.x > 1.0 ||
+        projCoords.y < 0.0 || projCoords.y > 1.0) {
+        return 0.0;
+    }
+
+    const vec2 texelSize = 1.0 / vec2(textureSize(shadowSampler, 0));
+    float bias = max(0.02 * (1.0 - dot(N, L)), 0.001);
+    float currentDepth = projCoords.z;
+
+    float shadow = 0.0;
+    // 3x3 Kernel
+    for (int x = -1; x <= 1; x++) {
+        for (int y = -1; y <= 1; y++) {
+            float pcfDepth = texture(shadowSampler,
+                projCoords.xy + vec2(x, y) * texelSize).r;
+            shadow += (currentDepth - bias > pcfDepth) ? 1.0 : 0.0;
+        }
+    }
+    shadow /= 9.0;
+
+    return shadow;
+}
+
 void main() {
-  // outColor = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
-  //outColor = vec4(normalize(fragNormal), 1.0);  // 3.1
-  //outColor = vec4(normalize(fragWorldPos), 1.0);  // 3.1
-  vec4 albedo = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
+    // outColor = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
+    //outColor = vec4(normalize(fragNormal), 1.0);  // 3.1
+    //outColor = vec4(normalize(fragWorldPos), 1.0);  // 3.1
+    vec4 albedo = (ubo.hasTexture != 0) ? texture(texSampler, fragUv) : ubo.baseColor;
 
-  float metallic = ubo.metallic;
-  float roughness = clamp(ubo.roughness, 0.05, 1.0); //damit nicht durch 0 teilbar
+    float metallic = ubo.metallic;
+    float roughness = clamp(ubo.roughness, 0.05, 1.0); //damit nicht durch 0 teilbar
 
-  vec3 N = normalize(fragNormal);
-  vec3 L = normalize(-frame.sunDir); // Richtung zur Sonne
-  vec3 V = normalize(frame.camPos - fragWorldPos); // Richtung zur Kamera
-  vec3 H = normalize(L + V); // half vector für Blinn
+    vec3 N = normalize(fragNormal);
+    vec3 L = normalize(-frame.sunDir); // Richtung zur Sonne
+    vec3 V = normalize(frame.camPos - fragWorldPos); // Richtung zur Kamera
+    vec3 H = normalize(L + V); // half vector für Blinn
 
-  // Cook-Torrance BRDF 
-  float NDF = DistributionGGX(N, H, roughness);
-  float G   = GeometrySmith(N, V, L, roughness);
-  vec3  F   = fresnelSchlick(max(dot(H, V), 0.0), mix(vec3(0.04), albedo.rgb, metallic));
+    // Cook-Torrance BRDF 
+    float NDF = DistributionGGX(N, H, roughness);
+    float G   = GeometrySmith(N, V, L, roughness);
+    vec3  F   = fresnelSchlick(max(dot(H, V), 0.0), mix(vec3(0.04), albedo.rgb, metallic));
 
-  vec3 numerator    = NDF * G * F;
-  float denominator = 4.0 * max(dot(N, V), 0.0) * max(dot(N, L), 0.0) + 0.0001;
-  vec3 specular     = numerator / denominator;
+    vec3 numerator    = NDF * G * F;
+    float denominator = 4.0 * max(dot(N, V), 0.0) * max(dot(N, L), 0.0) + 0.0001;
+    vec3 specular     = numerator / denominator;
 
-  // Diffuse und Specular weighten
-  vec3 kS = F;
-  vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic); // metal hat kein diffuse
+    // Diffuse und Specular weighten
+    vec3 kS = F;
+    vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic); // metal hat kein diffuse
 
-  // Radiance
-  float NdotL = max(dot(N, L), 0.0);
-  
-  // sunIntensity, um Licht zu scalen
-  vec3 lightColor = frame.sunCol * frame.sunIntensity;
+    // Radiance
+    float NdotL = max(dot(N, L), 0.0);
+    
+    // sunIntensity, um Licht zu scalen
+    vec3 lightColor = frame.sunCol * frame.sunIntensity;
 
-  //3.4
-  vec3 projCoords = fragLightSpacePos.xyz / fragLightSpacePos.w;
-  vec2 shadowUv = projCoords.xy * 0.5 + 0.5;
-  float currentDepth = projCoords.z;
+    //3.5
+    vec3 projCoords = fragLightSpacePos.xyz / fragLightSpacePos.w;
+    projCoords.xy = projCoords.xy * 0.5 + 0.5;
 
-  float shadowDepth = texture(shadowSampler, shadowUv).r;
+    float shadow = calculateShadow(N, L, projCoords);
 
-  float bias = max(0.05 * (1.0 - dot(N, L)), 0.005);
-  float shadow = (currentDepth - bias > shadowDepth) ? 1.0 : 0.0;
+    vec3 Lo = (kD * albedo.rgb * INV_PI + specular) * lightColor * NdotL;
 
-  if (shadowUv.x < 0.0 || shadowUv.x > 1.0 || shadowUv.y < 0.0 || shadowUv.y > 1.0 || currentDepth > 1.0) {
-      shadow = 0.0;
-  }
+    vec3 ambient = frame.ambientIntensity * albedo.rgb;
 
-  vec3 Lo = (kD * albedo.rgb * INV_PI + specular) * lightColor * NdotL;
+    vec3 result = ambient + (1.0 - shadow) * Lo;
 
-  vec3 ambient = frame.ambientIntensity * albedo.rgb;
-
-  vec3 result = ambient + (1.0 - shadow) * Lo;
-
-  outColor = vec4(result, albedo.a);
+    outColor = vec4(result, albedo.a);
 }
