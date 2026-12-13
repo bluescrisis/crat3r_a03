@@ -224,6 +224,9 @@ class Assignment final {
 
     Image m_depthImage;
     VkImageView m_depthImageView;
+    Image       m_msaaColorImage;
+    VkImageView m_msaaColorImageView = VK_NULL_HANDLE;
+
     VkFramebuffer m_framebuffer;
 
     VkDescriptorPool m_descriptorPool;
@@ -290,23 +293,23 @@ class Assignment final {
 
         const VkAttachmentDescription colorAttachment{
             .format = targetFormat,
-            .samples = VK_SAMPLE_COUNT_1_BIT,
+            .samples = MSAA_SAMPLES,
             .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-            .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+            .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
             .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
             .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         };
 
-        const VkAttachmentReference colorAttachmentRef{
+        const VkAttachmentReference colorRef{
             .attachment = 0,
             .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         };
 
         const VkAttachmentDescription depthAttachment{
             .format = VK_FORMAT_D32_SFLOAT,
-            .samples = VK_SAMPLE_COUNT_1_BIT,
+            .samples = MSAA_SAMPLES,
             .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
             .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
             .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
@@ -315,40 +318,53 @@ class Assignment final {
             .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
         };
 
-        const VkAttachmentReference depthAttachmentRef{
+        const VkAttachmentReference depthRef{
             .attachment = 1,
             .layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        };
+
+        const VkAttachmentDescription resolveAttachment{
+            .format = targetFormat,
+            .samples = VK_SAMPLE_COUNT_1_BIT,
+            .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+            .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        const VkAttachmentReference resolveRef{
+            .attachment = 2,
+            .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         };
 
         const VkSubpassDescription subpass{
             .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
             .colorAttachmentCount = 1,
-            .pColorAttachments = &colorAttachmentRef,
-            .pDepthStencilAttachment = &depthAttachmentRef,
+            .pColorAttachments = &colorRef,
+            .pResolveAttachments = &resolveRef,
+            .pDepthStencilAttachment = &depthRef,
         };
 
         const VkSubpassDependency colorDependency{
-            .srcSubpass = VK_SUBPASS_EXTERNAL,
-            .dstSubpass = 0,
+            .srcSubpass = VK_SUBPASS_EXTERNAL, .dstSubpass = 0,
             .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
         };
-
         const VkSubpassDependency depthDependency{
-            .srcSubpass = VK_SUBPASS_EXTERNAL,
-            .dstSubpass = 0,
+            .srcSubpass = VK_SUBPASS_EXTERNAL, .dstSubpass = 0,
             .srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
             .dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
             .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
         };
 
-        const std::array attachments = {colorAttachment, depthAttachment};
+        const std::array attachments = {colorAttachment, depthAttachment, resolveAttachment};
         const std::array dependencies = {colorDependency, depthDependency};
 
-        const VkRenderPassCreateInfo renderPassInfo{
+        const VkRenderPassCreateInfo info{
             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
             .attachmentCount = attachments.size(),
             .pAttachments = attachments.data(),
@@ -357,8 +373,7 @@ class Assignment final {
             .dependencyCount = dependencies.size(),
             .pDependencies = dependencies.data(),
         };
-
-        VK_CHECK(vkCreateRenderPass(m_app.getDevice(), &renderPassInfo, nullptr, &m_renderPass));
+        VK_CHECK(vkCreateRenderPass(m_app.getDevice(), &info, nullptr, &m_renderPass));
     }
 
     void createMaterialDescriptorSetLayout() {
@@ -555,7 +570,7 @@ class Assignment final {
 
         const VkPipelineMultisampleStateCreateInfo multisampling{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-            .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+            .rasterizationSamples = MSAA_SAMPLES,
             .sampleShadingEnable = VK_FALSE,
         };
 
@@ -622,6 +637,24 @@ class Assignment final {
     void createColorResources() {
         const VkFormat format = m_app.getRenderTargetFormat();
         const VkExtent2D extent = m_app.getRenderTargetExtent();
+        m_msaaColorImage.init(
+            m_app.getAllocator(),
+            VK_IMAGE_TYPE_2D,
+            format,
+            {extent.width, extent.height, 1},
+            MSAA_SAMPLES,
+            VK_IMAGE_TILING_OPTIMAL,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+        );
+        const VkImageViewCreateInfo viewInfo{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .image = m_msaaColorImage.image,
+            .viewType = VK_IMAGE_VIEW_TYPE_2D,
+            .format = format,
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+        };
+        VK_CHECK(vkCreateImageView(m_app.getDevice(), &viewInfo, nullptr, &m_msaaColorImageView));
 
         // TODO: Assignment 3.7
         // Create an image where the multisampling color samples are stored before being resovlved by the
@@ -629,6 +662,8 @@ class Assignment final {
     }
 
     void freeColorResources() {
+        vkDestroyImageView(m_app.getDevice(), m_msaaColorImageView, nullptr);
+        m_msaaColorImage.deinit(m_app.getAllocator());
         // TODO: Assignment 3.7
         // Destroy the multisampling color image and view.
     }
@@ -645,7 +680,7 @@ class Assignment final {
             VK_IMAGE_TYPE_2D,
             format,
             {extent.width, extent.height, 1},
-            VK_SAMPLE_COUNT_1_BIT,
+            MSAA_SAMPLES,
             VK_IMAGE_TILING_OPTIMAL,
             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
@@ -671,7 +706,7 @@ class Assignment final {
         // Update the framebuffer attachment so that the samples are first rendered to the multisampling
         // color image and finally resolved to the render target image.
 
-        const std::array attachments = {m_app.getRenderTargetImageView(), m_depthImageView};
+        const std::array attachments = {m_msaaColorImageView, m_depthImageView,m_app.getRenderTargetImageView()};
         const VkExtent2D imageExtent = m_app.getRenderTargetExtent();
 
         const VkFramebufferCreateInfo framebufferInfo{
