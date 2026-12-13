@@ -47,6 +47,14 @@ constexpr glm::vec3 hexColor(uint32_t h) {
 
 constexpr uint32_t MAX_LIGHTS = 8;
 
+constexpr uint32_t TILE_SIZE = 16;
+constexpr uint32_t TILE_COUNT_X = (WIDTH  + TILE_SIZE - 1) / TILE_SIZE;// 120
+constexpr uint32_t TILE_COUNT_Y = (HEIGHT + TILE_SIZE - 1) / TILE_SIZE; // 68
+constexpr uint32_t NUM_TILES = TILE_COUNT_X * TILE_COUNT_Y;// 8160
+constexpr uint32_t MAX_LIGHTS_PER_TILE = MAX_LIGHTS;// 8
+constexpr VkDeviceSize TILE_BUFFER_SIZE =
+    (NUM_TILES + NUM_TILES * MAX_LIGHTS_PER_TILE) * sizeof(uint32_t); 
+
 constexpr PointLight POINT_LIGHTS[MAX_LIGHTS] = {
     PointLight{glm::vec3(0.204881f, 0.109195f, -0.11035f), 0.16f, hexColor(0xFF6AAF), 18.f},
     PointLight{glm::vec3(0.204881f, 0.109195f, -0.073441f), 0.16f, hexColor(0x6573FF), 18.f},
@@ -138,6 +146,7 @@ class Assignment final {
 
         createMaterialUniformBuffers();
         createFrameUniformBuffers();
+        createTileLightBuffers();
 
         createDescriptorPool();
         createMaterialDescriptorSets();
@@ -201,6 +210,10 @@ class Assignment final {
             vmaUnmapMemory(allocator, m_frameUniformBuffers[i].allocation);
             m_frameUniformBuffers[i].deinit(allocator);
         }
+        for (uint32_t i = 0; i < m_tileLightBuffers.size(); i++) {
+            vmaUnmapMemory(allocator, m_tileLightBuffers[i].allocation);
+            m_tileLightBuffers[i].deinit(allocator);
+        }
         if (m_frameDescriptorSetLayout != VK_NULL_HANDLE) {
             vkDestroyDescriptorSetLayout(device, m_frameDescriptorSetLayout, nullptr);
         }
@@ -261,6 +274,9 @@ class Assignment final {
     std::vector<VkDescriptorSet> m_frameDescriptorSets;
     std::vector<Buffer> m_frameUniformBuffers;
     std::vector<void*> m_frameUniformBuffersMapped;
+
+    std::vector<Buffer> m_tileLightBuffers;
+    std::vector<void*>  m_tileLightBuffersMapped;
 
     struct TransparentNode {
         glm::mat4 transform;
@@ -421,6 +437,12 @@ class Assignment final {
             VkDescriptorSetLayoutBinding{
                 .binding = 2,
                 .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .descriptorCount = 1,
+                .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+            },
+            VkDescriptorSetLayoutBinding{
+                .binding = 3,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                 .descriptorCount = 1,
                 .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
             },
@@ -1082,6 +1104,25 @@ class Assignment final {
         }
 
     }
+    void createTileLightBuffers() {
+        const uint32_t framesInFlight = m_app.getSwapchain().getMaxFramesInFlight();
+        const VmaAllocator allocator = m_app.getAllocator();
+
+        m_tileLightBuffers.resize(framesInFlight);
+        m_tileLightBuffersMapped.resize(framesInFlight);
+
+        for (uint32_t i = 0; i < framesInFlight; i++) {
+            VK_CHECK(m_tileLightBuffers[i].init(
+                allocator,
+                TILE_BUFFER_SIZE,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+            ));
+            VK_CHECK(vmaMapMemory(allocator,
+                                m_tileLightBuffers[i].allocation,
+                                &m_tileLightBuffersMapped[i]));
+        }
+    }
 
     void createFrameUniformBuffers() {
         // TODO: Assignment 3.1
@@ -1119,6 +1160,10 @@ class Assignment final {
             VkDescriptorPoolSize{
                 .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                 .descriptorCount = numMaterials + framesInFlight,
+            },
+            VkDescriptorPoolSize{
+                .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .descriptorCount = framesInFlight,
             },
         };
 
@@ -1223,6 +1268,12 @@ class Assignment final {
                 .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
             };
 
+            const VkDescriptorBufferInfo tileInfo{
+                .buffer = m_tileLightBuffers[i].buffer,
+                .offset = 0,
+                .range  = TILE_BUFFER_SIZE,
+            };
+
             const std::array writes = {
                 VkWriteDescriptorSet{
                     .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -1250,6 +1301,15 @@ class Assignment final {
                     .descriptorCount = 1,
                     .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                     .pImageInfo = &shadowImageInfo,
+                },
+                VkWriteDescriptorSet{
+                    .sType= VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet = m_frameDescriptorSets[i],
+                    .dstBinding = 3,
+                    .dstArrayElement = 0,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                    .pBufferInfo = &tileInfo,
                 },
             };
 
@@ -1326,6 +1386,66 @@ class Assignment final {
         vkCmdEndRenderPass(commandBuffer);
     }
 
+    void updateTileLightData(uint32_t currentFrame) {
+        uint32_t* data = static_cast<uint32_t*>(m_tileLightBuffersMapped[currentFrame]);
+
+        uint32_t* counts  = data;
+        uint32_t* indices = data + NUM_TILES;
+
+        std::memset(counts, 0, NUM_TILES * sizeof(uint32_t));
+
+        if (m_numLights == 0) return;
+
+        const glm::mat4 view     = m_app.getViewMat();
+        const glm::mat4 proj     = m_app.getProjMat();
+        const glm::mat4 viewProj = proj * view;
+
+        const float projScale =
+            std::abs(proj[1][1]) * static_cast<float>(HEIGHT) * 0.5f;
+
+        for (uint32_t li = 0; li < m_numLights; ++li) {
+            const PointLight& L = POINT_LIGHTS[li];
+
+            // 1) Light center in clip space
+            glm::vec4 clip = viewProj * glm::vec4(L.pos, 1.0f);
+            if (clip.w <= 0.01f) continue;               // behind camera
+            // 2) Center in screen pixels
+            glm::vec2 ndc    = glm::vec2(clip.x, clip.y) / clip.w;
+            glm::vec2 screen = (ndc * 0.5f + 0.5f) * glm::vec2(WIDTH, HEIGHT);
+            // 3) Distance along view axis (for radius projection)
+            glm::vec3 viewPos = glm::vec3(view * glm::vec4(L.pos, 1.0f));
+            float dist = -viewPos.z;
+            if (dist < 0.01f) {
+                // Camera inside/near the sphere → affects every tile
+                for (uint32_t t = 0; t < NUM_TILES; ++t) {
+                    counts[t] = 1;
+                    indices[t * MAX_LIGHTS_PER_TILE] = li;
+                }
+                continue;
+            }
+            // 4) Screen-space radius (conservative)
+            float screenRadius = (L.radius / dist) * projScale;
+            // 5) Tile AABB
+            int minTx = std::max(0, (int)std::floor((screen.x - screenRadius) / TILE_SIZE));
+            int maxTx = std::min((int)TILE_COUNT_X - 1,
+                                (int)std::floor((screen.x + screenRadius) / TILE_SIZE));
+            int minTy = std::max(0, (int)std::floor((screen.y - screenRadius) / TILE_SIZE));
+            int maxTy = std::min((int)TILE_COUNT_Y - 1,
+                                (int)std::floor((screen.y + screenRadius) / TILE_SIZE));
+            // 6) Append to each covered tile
+            for (int ty = minTy; ty <= maxTy; ++ty) {
+                for (int tx = minTx; tx <= maxTx; ++tx) {
+                    int idx = ty * TILE_COUNT_X + tx;
+                    uint32_t c = counts[idx];
+                    if (c < MAX_LIGHTS_PER_TILE) {
+                        indices[idx * MAX_LIGHTS_PER_TILE + c] = li;
+                        counts[idx] = c + 1;
+                    }
+                }
+            }
+        }
+    }
+
     void recordCommandBuffer(VkCommandBuffer commandBuffer) {
         // TODO: Assignment 3.1
         // Bind the per-frame descriptor set once before submitting the first draw call.
@@ -1333,6 +1453,7 @@ class Assignment final {
         const uint32_t currentFrame = m_app.getSwapchain().getCurrentFrameIdx();
         const VkExtent2D extent = m_app.getRenderTargetExtent();
 
+        updateTileLightData(currentFrame);
         updateFrameUniformBuffer(currentFrame);
 
         const VkClearColorValue clearDay{0.55f, 0.75f, 0.9f, 1.0f};

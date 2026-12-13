@@ -137,6 +137,16 @@ vec3 evaluatePointLight(PointLight light, vec3 N, vec3 V, vec3 worldPos,
     return (kD * albedo * INV_PI + specular) * radiance * NdotL;
 }
 
+const uint TILE_SIZE_LOCAL       = 16u;
+const uint TILE_COUNT_X_LOCAL    = 120u;
+const uint TILE_COUNT_Y_LOCAL    = 68u;
+const uint NUM_TILES_LOCAL       = TILE_COUNT_X_LOCAL * TILE_COUNT_Y_LOCAL;
+const uint MAX_LIGHTS_PER_TILE_LOCAL = 8u;
+
+layout(std430, set = 1, binding = 3) readonly buffer TileLightData {
+    uint data[];   // [NUM_TILES] counts, then [NUM_TILES * 8] indices
+} tileData;
+
 void main() {
   vec4 albedo = (ubo.hasTexture != 0)
         ? texture(texSampler, fragUv)
@@ -182,14 +192,18 @@ void main() {
   }
   shadow /= 9.0;
 
-
   vec3 sunRadiance = frame.sunCol.xyz * frame.sunIntensity;
     vec3 Lo = (kD * albedo.rgb * INV_PI + specular) * sunRadiance * NdotL * shadow;
     vec3 pointLo = vec3(0.0);
-    for (int i = 0; i < frame.numLights; ++i) {
-        pointLo += evaluatePointLight(
-            frame.lights[i], N, V, fragWorldPos,
-            albedo.rgb, metallic, roughness, F0);
+    uint tileX = uint(gl_FragCoord.x) / TILE_SIZE_LOCAL;
+    uint tileY = uint(gl_FragCoord.y) / TILE_SIZE_LOCAL;
+    uint tileIdx = tileY * TILE_COUNT_X_LOCAL + tileX;
+    uint lightCount = tileData.data[tileIdx];
+    uint baseIdx    = NUM_TILES_LOCAL + tileIdx * MAX_LIGHTS_PER_TILE_LOCAL;
+    for (uint j = 0u; j < lightCount; ++j) {
+        uint lightIdx = tileData.data[baseIdx + j];
+        pointLo += evaluatePointLight(frame.lights[lightIdx], N, V, fragWorldPos,
+                                      albedo.rgb, metallic, roughness, F0);
     }
     vec3 ambient = frame.ambientIntensity * albedo.rgb;
     outColor = vec4(ambient + Lo + pointLo, albedo.a);
